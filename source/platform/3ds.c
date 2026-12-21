@@ -19,7 +19,7 @@
 #define GOLD 0xf8cc76
 #define RED 0xff8585
 #define ROOT "sdmc:/3ds/HorizonGB"
-#define HGB_BUILD_LABEL "S4.1"
+#define HGB_BUILD_LABEL "S5"
 #define ROWS 8
 typedef struct {uint8_t *p;int w,h;} Surface;
 static Surface top,bot;

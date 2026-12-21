@@ -86,6 +86,7 @@ bool hgb_load_state(Hgb *g,const char *path){
  if(ok){Hgb *s=(Hgb*)buf;if(s->cart.rom_size!=g->cart.rom_size||s->cart.ram_size!=g->cart.ram_size||s->cart.mapper!=g->cart.mapper||s->boot_size!=g->boot_size||s->model!=g->model||s->ppu.ly>=154||s->ppu.dot>=456||s->ppu.mode>3||s->dma_index>160||s->apu.rd>=HGB_AUDIO_CAP||s->apu.wr>=HGB_AUDIO_CAP||s->hdma_blocks>128){ok=false;}else{
   s->cart.rom=g->cart.rom;s->cart.ram=g->cart.ram;s->serial_out=g->serial_out;s->serial_user=g->serial_user;
   if(g->cart.ram_size)memcpy(g->cart.ram,buf+sizeof(Hgb),g->cart.ram_size);
+  s->pending_mcycles=s->safe_mcycles=0;
   *g=*s;g->apu.rd=g->apu.wr;g->cart.dirty=true;
  }}
  free(buf);return ok;

@@ -1,8 +1,19 @@
 #include "internal.h"
 enum { Z=128,N=64,H=32,C=16 };
-static uint8_t rd(Hgb *g,uint16_t a){hgb_tick(g,4);return hgb_bus_read(g,a,true);}
-static void wr(Hgb *g,uint16_t a,uint8_t v){hgb_tick(g,4);hgb_bus_write(g,a,v,true);}
-static void idle(Hgb *g){hgb_tick(g,4);}
+static inline void idle(Hgb *g){
+    if(g->pending_mcycles<g->safe_mcycles) ++g->pending_mcycles;
+    else hgb_begin_cycle(g);
+}
+static uint8_t rd(Hgb *g,uint16_t a){
+    idle(g);
+    if(a>=0xff00 && a<0xff80) hgb_flush_cpu(g);
+    return hgb_bus_read(g,a,true);
+}
+static void wr(Hgb *g,uint16_t a,uint8_t v){
+    idle(g);
+    if(a>=0xff00 && a<0xff80) hgb_flush_cpu(g);
+    hgb_bus_write(g,a,v,true);
+}
 static uint8_t imm(Hgb *g){return rd(g,g->cpu.pc++);}
 static uint16_t imm16(Hgb *g){uint8_t l=imm(g);return l|((uint16_t)imm(g)<<8);}
 static uint16_t hl(HgbCpu *c){return (c->h<<8)|c->l;}
@@ -48,7 +59,7 @@ static void execute(Hgb *g,uint8_t op){
   case 0:
    if(y==0)return;
    if(y==1){a=imm16(g);wr(g,a,c->sp);wr(g,a+1,c->sp>>8);return;}
-   if(y==2){c->pc++;if(g->cgb_mode&&(R(g,0xff4d)&1)){bool old=hgb_timer_input(g);g->div=0;hgb_timer_edge(g,old);g->double_speed=!g->double_speed;R(g,0xff4d)=0;}else c->stop=true;return;}
+   if(y==2){hgb_flush_cpu(g);c->pc++;if(g->cgb_mode&&(R(g,0xff4d)&1)){bool old=hgb_timer_input(g);g->div=0;hgb_timer_edge(g,old);g->double_speed=!g->double_speed;R(g,0xff4d)=0;}else c->stop=true;return;}
    v=imm(g);if(y==3||cond(c,y-4)){idle(g);c->pc+=(int8_t)v;}return;
   case 1:
    if(!q)setrp(c,p,imm16(g));else{a=hl(c);v16=rp(c,p);unsigned sum=a+v16;c->f=(c->f&Z)|((a&4095)+(v16&4095)>4095?H:0)|(sum>65535?C:0);setrp(c,2,sum);idle(g);}return;
@@ -94,22 +105,24 @@ static void execute(Hgb *g,uint8_t op){
  }
  c->locked=true;snprintf(g->error,sizeof g->error,"Illegal opcode %02X at %04X",op,(uint16_t)(c->pc-1));
 }
-unsigned hgb_cpu_step(Hgb *g){
- HgbCpu *c=&g->cpu;uint64_t before=g->tcycles;
- if(g->stall){unsigned n=g->stall;g->stall=0;hgb_tick(g,n);return (unsigned)(g->tcycles-before);}
+void hgb_cpu_step(Hgb *g){
+ HgbCpu *c=&g->cpu;
+ if(g->stall){hgb_flush_cpu(g);unsigned n=g->stall;g->stall=0;hgb_tick(g,n);return;}
  uint8_t pending=g->ie&R(g,0xff0f)&31;
- if(c->locked||c->stop){idle(g);return (unsigned)(g->tcycles-before);}
- if(pending){c->halt=false;if(c->ime){int i=0;while(!(pending&(1<<i)))i++;c->ime=false;c->ei_delay=0;c->halt_bug=false;R(g,0xff0f)&=~(1<<i);idle(g);idle(g);push(g,c->pc);idle(g);c->pc=0x40+i*8;return (unsigned)(g->tcycles-before);}}
- if(c->halt){idle(g);return (unsigned)(g->tcycles-before);}
+ if(c->locked||c->stop){idle(g);return;}
+ if(pending){c->halt=false;if(c->ime){int i=0;while(!(pending&(1<<i)))i++;c->ime=false;c->ei_delay=0;c->halt_bug=false;R(g,0xff0f)&=~(1<<i);idle(g);idle(g);push(g,c->pc);idle(g);c->pc=0x40+i*8;return;}}
+ if(c->halt){idle(g);return;}
  uint8_t op=rd(g,c->pc);if(c->halt_bug)c->halt_bug=false;else c->pc++;
  execute(g,op);if(c->ei_delay&&!--c->ei_delay)c->ime=true;
- return (unsigned)(g->tcycles-before);
+ return;
 }
 
 unsigned hgb_step(Hgb *g){
-    unsigned cycles = hgb_cpu_step(g);
+    uint64_t before=g->tcycles;
+    hgb_cpu_step(g);
+    hgb_flush_cpu(g);
     hgb_sync_audio(g);
-    return cycles;
+    return (unsigned)(g->tcycles-before);
 }
 
 // LDH A,[LY] / CP register or immediate / JR Z or NZ back to LDH.

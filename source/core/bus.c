@@ -111,8 +111,26 @@ static inline unsigned quiet_lcd(const HgbPpu *p){
     return 455 - p->dot;
 }
 
-// Advance complete machine cycles only. No IRQ, DMA, sequencer, serial,
-// LCD transition or RTC rollover may occur inside this interval.
+// The CPU cannot observe intermediate modes while halted or polling LY
+// with STAT interrupts masked. Still perform mode changes in order, including
+// pixel output and STAT edge detection. Never batch across HBlank DMA.
+static inline void advance_lcd(Hgb *g,unsigned dots){
+    HgbPpu *p=&g->ppu;
+    unsigned end=p->dot+dots;
+    if(p->ly<144){
+        if(p->dot<80 && end>=80){
+            p->dot=79;
+            hgb_ppu_tick(g);
+        }
+        if(p->dot<252 && end>=252){
+            p->dot=251;
+            hgb_ppu_tick(g);
+        }
+    }
+    p->dot=end;
+}
+
+// Bound each span by the next observable timing event.
 static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted, unsigned quantum){
     static const unsigned masks[] = {1023,15,63,255};
     if(g->dma_active || g->timer_delay || (R(g,0xff02)&0x81)==0x81)
@@ -131,7 +149,8 @@ static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted, unsigned qu
     unsigned dots = cycles >> shift;
     bool lcd = (R(g,0xff40)&128)!=0;
     if(lcd){
-        unsigned room = quiet_lcd(&g->ppu);
+        bool stable_ly = halted && !(g->ie & 2) && !g->hdma_active;
+        unsigned room = stable_ly ? 455u-g->ppu.dot : quiet_lcd(&g->ppu);
         if(dots > room){
             if(!halted) return false;
             dots = room;
@@ -150,10 +169,49 @@ static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted, unsigned qu
     g->tcycles += cycles;
     g->div += cycles;
     g->dots += dots;
-    if(lcd) g->ppu.dot += dots;
+    if(lcd){
+        if(halted) advance_lcd(g,dots);
+        else g->ppu.dot += dots;
+    }
     g->apu.pending_dots += dots;
     if(g->apu.pending_dots >= 512) hgb_sync_audio(g);
     return true;
+}
+
+// Reserve only cycles with no observable side effects. No LCD mode change,
+// divider event, DMA or serial activity is allowed in an active CPU batch.
+// IO accesses, speed changes and public API returns commit it immediately.
+void hgb_flush_cpu(Hgb *g){
+    unsigned cycles = 4u*g->pending_mcycles;
+    g->pending_mcycles=g->safe_mcycles=0;
+    if(!cycles) return;
+    g->tcycles+=cycles;
+    g->div+=cycles;
+    g->dots+=cycles;
+    if(R(g,0xff40)&128) g->ppu.dot+=cycles;
+    g->apu.pending_dots+=cycles;
+    if(g->apu.pending_dots>=512) hgb_sync_audio(g);
+}
+
+void hgb_begin_cycle(Hgb *g){
+    static const unsigned masks[]={1023,15,63,255};
+    hgb_flush_cpu(g);
+    if(!g->double_speed && !g->cart.rtc && !g->dma_active &&
+       !g->timer_delay && (R(g,0xff02)&0x81)!=0x81){
+        unsigned tac=R(g,0xff07);
+        unsigned mask=(tac&4)?masks[tac&3]:8191;
+        unsigned room=mask-(g->div&mask);
+        if(R(g,0xff40)&128){
+            unsigned lcd=quiet_lcd(&g->ppu);
+            if(lcd<room) room=lcd;
+        }
+        if(room>=4){
+            g->safe_mcycles=room>1020?255:room/4;
+            g->pending_mcycles=1;
+            return;
+        }
+    }
+    hgb_tick(g,4);
 }
 
 bool hgb_idle_span(Hgb *g,unsigned remaining){
@@ -161,7 +219,9 @@ bool hgb_idle_span(Hgb *g,unsigned remaining){
 }
 
 bool hgb_poll_span(Hgb *g,unsigned remaining,unsigned cycles){
-    return quiet_cycles(g,remaining,true,cycles);
+    // Both recognized loop lengths are constants. Avoid runtime division on ARM11.
+    return cycles==28 ? quiet_cycles(g,remaining,true,28)
+                      : quiet_cycles(g,remaining,true,32);
 }
 
 void hgb_tick(Hgb *g, unsigned cycles)

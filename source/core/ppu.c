@@ -32,6 +32,25 @@ void hgb_draw_line(Hgb *g){
   addr += 2*((sy&7)^((attr&64)?7:0));
   const uint8_t *row = g->vram[(attr>>3)&1]+addr;
   unsigned lo=enabled?row[0]:0,hi=enabled?row[1]:0;
+  // A complete monochrome tile needs no flip or priority attributes.
+  // Flat rows are frequent in text boxes and blank areas. Keep raw indices
+  // as well as shades so sprites behind the background still compose correctly.
+  if(!cgb && !(sx&7) && end-x>=8){
+   if((lo==0 || lo==255) && (hi==0 || hi==255)){
+    unsigned n=(lo&1)|((hi&1)<<1);
+    memset(bg+x,n,8);
+    for(unsigned j=0;j<8;j++) out[x+j]=mono[n];
+   }else{
+    for(unsigned j=0;j<8;j++){
+     unsigned bit=7-j;
+     unsigned n=((lo>>bit)&1)|(((hi>>bit)&1)<<1);
+     bg[x+j]=n;
+     out[x+j]=mono[n];
+    }
+   }
+   x+=8;
+   continue;
+  }
   unsigned flip=(attr&32)?0:7;
   for(unsigned col=sx&7;col<8 && x<end;col++,x++){
    unsigned bit=col^flip;

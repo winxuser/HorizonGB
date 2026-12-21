@@ -60,6 +60,8 @@ typedef struct {
 } HgbApu;
 typedef struct {
  HgbCpu cpu;
+ // Internal machine cycles between observable events. Zero at API boundaries.
+ uint8_t pending_mcycles, safe_mcycles;
  HgbCart cart;
  HgbPpu ppu;
  HgbApu apu;

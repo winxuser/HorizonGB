@@ -3,7 +3,46 @@
 #include <assert.h>
 
 static Hgb batched, reference;
+// Exercise deferred CPU clocks across memory traffic, LCD events, DIV
+// reads, audio writes and timer interrupts. Compare with a public step at
+// every instruction boundary, including complete audio and video outputs.
+static void test_active(void){
+    static uint8_t rom[32768];
+    const uint8_t loop[]={
+        0x21,0x00,0xc0, 0x34,0x7e,0x47,0x3c,0x77,0x80,
+        0xe0,0x24, 0xf0,0x04, 0xea,0x00,0x80, 0xf0,0x44,
+        0xe0,0x43, 0xc3,0x00,0x01
+    };
+    memcpy(rom+0x100,loop,sizeof loop);
+    rom[0x40]=rom[0x48]=rom[0x50]=0xd9;
+    for(unsigned i=0;i<64;i++){
+        Hgb *g=&batched;
+        hgb_init(g);
+        g->model=HGB_DMG;
+        g->cart.rom=rom;
+        g->cart.rom_size=sizeof rom;
+        hgb_reset(g,false);
+        g->div=997*i;
+        g->ppu.dot=(19*i)%456;
+        g->ppu.ly=7*i%154;
+        g->ie=7;
+        g->cpu.ime=true;
+        R(g,0xff0f)=0;
+        R(g,0xff41)=(i&8)?0x28:0;
+        R(g,0xff07)=i&7;
+        R(g,0xff05)=255;
+        if(i&16) hgb_write(g,0xff40,0);
+        if(i&32) hgb_write(g,0xff02,0x81);
+        reference=*g;
+        hgb_run_frame(g);
+        while(reference.dots<HGB_FRAME_DOTS) hgb_step(&reference);
+        assert(!g->cpu.locked && !g->pending_mcycles && !g->safe_mcycles);
+        assert(memcmp(g,&reference,sizeof *g)==0);
+    }
+    puts("PASS: 64 active CPU frames matched instruction stepping");
+}
 int main(void){
+    test_active();
     for(unsigned i=0;i<128;i++){
         Hgb *g=&batched;
         hgb_init(g);
