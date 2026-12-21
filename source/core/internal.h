@@ -23,6 +23,8 @@ static inline void hgb_sync_audio(Hgb *g){
     }
 }
 unsigned hgb_cpu_step(Hgb *g);
+bool hgb_poll_span(Hgb *g,unsigned remaining,unsigned cycles);
+void hgb_repeat_ly(Hgb *g,unsigned remaining,unsigned length);
 bool hgb_idle_span(Hgb *g,unsigned remaining);
 void hgb_apu_write(Hgb *g,uint16_t a,uint8_t v);
 uint8_t hgb_apu_read(Hgb *g,uint16_t a);

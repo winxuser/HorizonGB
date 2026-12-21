@@ -37,3 +37,8 @@ test-batch: | build
 test-display: | build
 	$(CC) $(CPPFLAGS) -Itests/mock_3ds $(CFLAGS) $(CORE) source/frontend/library.c tests/mock_3ds/display.c -o build/display
 	./build/display
+
+.PHONY: test-motion
+test-motion: | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CORE) tests/test_motion.c -Wl,--wrap=rename -o build/test-motion
+	./build/test-motion

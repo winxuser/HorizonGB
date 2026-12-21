@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <time.h>
 #include <inttypes.h>
+#include <errno.h>
 
 #define BG 0x101923
 #define CARD 0x1a2a3b
@@ -90,7 +91,7 @@ static void move(unsigned *i,unsigned *off,unsigned n,int delta){if(!n){*i=*off=
 static void browse_update(void){entry_count=hgb_browse(browse_path,entries,HGB_MAX_FOLDERS,choose==CH_ROM||choose==CH_DMG||choose==CH_CGB);bs=bo=0;}
 static void browse_start(int mode){choose=mode;snprintf(browse_path,sizeof browse_path,"sdmc:/");browse_update();screen=3;}
 static void browse_parent(void){if(!strcmp(browse_path,"sdmc:/"))return;char *p=strrchr(browse_path,'/');if(p){if(p==browse_path+5)p[1]=0;else *p=0;}browse_update();}
-static bool save_game(void){if(running&&gb.cart.battery&&!hgb_save(&gb,save_path)){msg("SAVE FAILED - CHECK SD");return false;}return true;}
+static bool save_game(void){if(running&&gb.cart.battery&&!hgb_save(&gb,save_path)){char why[80];snprintf(why,sizeof why,"SAVE FAILED ERR %d CHECK SD",errno);msg(why);return false;}return true;}
 static bool launch(const HgbGame *g){
  if(running&&!save_game())return false;
  if(!hgb_load(&gb,g->path,(HgbModel)cfg.model,(HgbBoot)cfg.boot,cfg.dmg,cfg.cgb)){msg(gb.error);return false;}
@@ -353,6 +354,15 @@ static void audio_init(void){
 static void audio_clear(void){if(dsp){ndspChnWaveBufClear(0);}gb.apu.rd=gb.apu.wr;}
 static void audio_pump(void){
  if(!dsp||fast||paused){gb.apu.rd=gb.apu.wr;return;}
+ // Prime with two complete buffers on startup or after an underrun.
+ // A single 512-sample buffer lasts less than one emulated frame.
+ bool busy=false;
+ for(int i=0;i<3;i++){
+  unsigned state=wave[i].status;
+  if(state!=NDSP_WBUF_FREE && state!=NDSP_WBUF_DONE) busy=true;
+ }
+ unsigned ready=(gb.apu.wr+HGB_AUDIO_CAP-gb.apu.rd)%HGB_AUDIO_CAP;
+ if(!busy && ready<1024) return;
  for(int i=0;i<3;i++)if(wave[i].status==NDSP_WBUF_FREE||wave[i].status==NDSP_WBUF_DONE){
   unsigned avail=(gb.apu.wr+HGB_AUDIO_CAP-gb.apu.rd)%HGB_AUDIO_CAP;if(avail<512)break;
   int16_t *p=audio+i*2048;unsigned n=hgb_audio_read(&gb,p,512);for(unsigned j=0;j<n*2;j++)p[j]=(int16_t)((int)p[j]*(int)cfg.volume/100);

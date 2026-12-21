@@ -113,7 +113,7 @@ static inline unsigned quiet_lcd(const HgbPpu *p){
 
 // Advance complete machine cycles only. No IRQ, DMA, sequencer, serial,
 // LCD transition or RTC rollover may occur inside this interval.
-static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted){
+static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted, unsigned quantum){
     static const unsigned masks[] = {1023,15,63,255};
     if(g->dma_active || g->timer_delay || (R(g,0xff02)&0x81)==0x81)
         return false;
@@ -138,7 +138,8 @@ static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted){
         }
     }
     if(halted){
-        cycles = (dots << shift) & ~3u;
+        cycles = dots << shift;
+        cycles -= cycles % quantum;
         if(!cycles) return false;
         dots = cycles >> shift;
     }
@@ -156,12 +157,16 @@ static inline bool quiet_cycles(Hgb *g, unsigned limit, bool halted){
 }
 
 bool hgb_idle_span(Hgb *g,unsigned remaining){
-    return quiet_cycles(g,remaining,true);
+    return quiet_cycles(g,remaining,true,4);
+}
+
+bool hgb_poll_span(Hgb *g,unsigned remaining,unsigned cycles){
+    return quiet_cycles(g,remaining,true,cycles);
 }
 
 void hgb_tick(Hgb *g, unsigned cycles)
 {
-    if (cycles == 4 && quiet_cycles(g,0,false))
+    if (cycles == 4 && quiet_cycles(g,0,false,4))
         return;
     static const unsigned timer_masks[] = {
         0x03ff,

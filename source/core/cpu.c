@@ -111,3 +111,29 @@ unsigned hgb_step(Hgb *g){
     hgb_sync_audio(g);
     return cycles;
 }
+
+// LDH A,[LY] / CP register or immediate / JR Z or NZ back to LDH.
+// Only collapse complete taken iterations from immutable ROM. The normal
+// interpreter handles any iteration touching an event or the frame boundary.
+void hgb_repeat_ly(Hgb *g,unsigned remaining,unsigned length){
+    HgbCpu *c=&g->cpu;
+    unsigned pc=c->pc;
+    if(pc+length>0x8000 || g->boot_active || g->dma_active || g->stall ||
+       c->halt || c->halt_bug || c->stop || c->locked || c->ei_delay ||
+       (g->ie & R(g,0xff0f) & 31) || g->ppu.ly==153) return;
+    if(hgb_cart_read(g,pc)!=0xf0 || hgb_cart_read(g,pc+1)!=0x44) return;
+    unsigned cmp=hgb_cart_read(g,pc+2);
+    unsigned jump=hgb_cart_read(g,pc+length-2);
+    if((jump!=0x20 && jump!=0x28) ||
+       hgb_cart_read(g,pc+length-1)!=256-length) return;
+    uint8_t v;
+    if(length==5 && cmp>=0xb8 && cmp<=0xbd) v=r(g,cmp&7);
+    else if(length==6 && cmp==0xfe) v=hgb_cart_read(g,pc+3);
+    else return;
+    uint8_t ly=g->ppu.ly;
+    if((ly==v)!=(jump==0x28)) return;
+    if(hgb_poll_span(g,remaining,length==5?28:32)){
+        c->a=ly;
+        alu(c,7,v);
+    }
+}

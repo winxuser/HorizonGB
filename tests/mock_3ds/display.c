@@ -73,5 +73,23 @@ int main(int argc,char **argv){
         assert(!memcmp(hw.p,expected_lower,sizeof expected_lower));
         bot=hw;
     }
-    puts("PASS: 512 dual-screen comparisons");
+    static int16_t data[3*2048];
+    audio=data;dsp=true;fast=paused=false;cfg.volume=100;
+    gb.apu.wr=548;
+    audio_pump();
+    assert(!gb.apu.rd);
+    gb.apu.wr=1097;
+    audio_pump();
+    assert(gb.apu.rd==1024 && wave[1].status==NDSP_WBUF_QUEUED);
+    gb.apu.wr=1645;
+    audio_pump();
+    assert(gb.apu.rd==1536);
+    for(int i=0;i<3;i++) wave[i].status=NDSP_WBUF_DONE;
+    gb.apu.wr=2100;
+    audio_pump();
+    assert(gb.apu.rd==1536);
+    gb.apu.wr=2650;
+    audio_pump();
+    assert(gb.apu.rd==2560);
+    puts("PASS: 512 dual-screen comparisons and mock audio queue recovery");
 }

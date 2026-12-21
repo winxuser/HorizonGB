@@ -1,12 +1,41 @@
 #include "internal.h"
 #include <errno.h>
+#include <sys/stat.h>
+
+// Some filesystems reject rename over an existing file. Keep the old
+// file available until the replacement is installed. Never reuse an
+// unresolved backup left by an interrupted replacement.
+static bool backup_clear(const char *path,char prev[1024]){
+    if(snprintf(prev,1024,"%s.hgb-prev",path)>=1024){errno=ENAMETOOLONG;return false;}
+    struct stat st;
+    if(!stat(prev,&st)){errno=EEXIST;return false;}
+    return errno==ENOENT;
+}
+
 static bool atomic_write(const char *path,const void *p,size_t n){
- char tmp[1024];if(snprintf(tmp,sizeof tmp,"%s.tmp",path)>=(int)sizeof tmp)return false;
- FILE *f=fopen(tmp,"wb");if(!f)return false;
- bool ok=fwrite(p,1,n,f)==n;if(fclose(f))ok=false;
- if(ok)ok=rename(tmp,path)==0;
- if(!ok)remove(tmp);
- return ok;
+    char tmp[1024],prev[1024];
+    if(!backup_clear(path,prev)) return false;
+    snprintf(tmp,sizeof tmp,"%s.tmp",path);
+    FILE *f=fopen(tmp,"wb");
+    if(!f) return false;
+    bool ok=fwrite(p,1,n,f)==n;
+    if(fclose(f)) ok=false;
+    if(ok && !rename(tmp,path)) return true;
+    int err=errno;
+    if(ok){
+        struct stat st;
+        if(!stat(path,&st) && S_ISREG(st.st_mode) && !rename(path,prev)){
+            if(!rename(tmp,path)){
+                if(remove(prev)) return false;
+                return true;
+            }
+            err=errno;
+            if(rename(prev,path)) return false; // preserve both files for recovery
+        }
+    }
+    remove(tmp);
+    errno=err;
+    return false;
 }
 static void suffix(char *out,size_t n,const char *p,const char *s){snprintf(out,n,"%s%s",p,s);}
 bool hgb_save(Hgb *g,const char *path){
@@ -18,6 +47,12 @@ bool hgb_save(Hgb *g,const char *path){
 }
 bool hgb_load_save(Hgb *g,const char *path){
  HgbCart *c=&g->cart;if(!c->battery)return true;
+ char prev[1024];
+ if(!backup_clear(path,prev))return false;
+ if(c->rtc){
+  char rtc[1024];suffix(rtc,sizeof rtc,path,".rtc");
+  if(!backup_clear(rtc,prev))return false;
+ }
  if(c->ram_size){
   FILE *f=fopen(path,"rb");
   if(f){uint8_t *buf=malloc(c->ram_size);if(!buf){fclose(f);return false;}size_t n=fread(buf,1,c->ram_size,f);bool exact=fgetc(f)==EOF&&!ferror(f);fclose(f);if(n!=c->ram_size||!exact){free(buf);return false;}memcpy(c->ram,buf,n);free(buf);}

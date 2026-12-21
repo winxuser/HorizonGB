@@ -54,7 +54,12 @@ void hgb_run_frame(Hgb *g){
     while(g->dots < target){
         if(g->cpu.halt && !g->stall && !(g->ie & R(g,0xff0f) & 31)
            && hgb_idle_span(g,(unsigned)(target-g->dots))) continue;
+        uint16_t pc = g->cpu.pc;
         hgb_cpu_step(g);
+        // A taken two-byte JR back by five or six bytes can end a LY wait.
+        unsigned back = (unsigned)pc - g->cpu.pc;
+        if((back==3 || back==4) && g->dots<target)
+            hgb_repeat_ly(g,(unsigned)(target-g->dots),back+2);
     }
     hgb_sync_audio(g);
 }
