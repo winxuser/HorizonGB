@@ -19,7 +19,7 @@
 #define GOLD 0xf8cc76
 #define RED 0xff8585
 #define ROOT "sdmc:/3ds/HorizonGB"
-#define HGB_BUILD_LABEL "S5"
+#define HGB_BUILD_LABEL "S6"
 #define ROWS 8
 typedef struct {uint8_t *p;int w,h;} Surface;
 static Surface top,bot;
@@ -344,6 +344,8 @@ static void draw_quick_cached(void)
     }
     had_notice[slot_index]=notice_frames>0;
 }
+static unsigned audio_gaps;
+static bool audio_started;
 static ndspWaveBuf wave[3];static int16_t *audio;static bool dsp;
 static void audio_init(void){
  if(R_FAILED(ndspInit()))return;
@@ -352,9 +354,9 @@ static void audio_init(void){
  memset(wave,0,sizeof wave);
  for(int i=0;i<3;i++)wave[i].data_vaddr=audio+i*2048;
 }
-static void audio_clear(void){if(dsp){ndspChnWaveBufClear(0);}gb.apu.rd=gb.apu.wr;}
+static void audio_clear(void){audio_started=false;if(dsp){ndspChnWaveBufClear(0);}gb.apu.rd=gb.apu.wr;}
 static void audio_pump(void){
- if(!dsp||fast||paused){gb.apu.rd=gb.apu.wr;return;}
+ if(!dsp||fast||paused){audio_started=false;gb.apu.rd=gb.apu.wr;return;}
  // Prime with two complete buffers on startup or after an underrun.
  // A single 512-sample buffer lasts less than one emulated frame.
  bool busy=false;
@@ -363,11 +365,15 @@ static void audio_pump(void){
   if(state!=NDSP_WBUF_FREE && state!=NDSP_WBUF_DONE) busy=true;
  }
  unsigned ready=(gb.apu.wr+HGB_AUDIO_CAP-gb.apu.rd)%HGB_AUDIO_CAP;
+ if(!busy && audio_started){
+  audio_started=false;
+  audio_gaps++;
+ }
  if(!busy && ready<1024) return;
  for(int i=0;i<3;i++)if(wave[i].status==NDSP_WBUF_FREE||wave[i].status==NDSP_WBUF_DONE){
   unsigned avail=(gb.apu.wr+HGB_AUDIO_CAP-gb.apu.rd)%HGB_AUDIO_CAP;if(avail<512)break;
   int16_t *p=audio+i*2048;unsigned n=hgb_audio_read(&gb,p,512);for(unsigned j=0;j<n*2;j++)p[j]=(int16_t)((int)p[j]*(int)cfg.volume/100);
-  wave[i].nsamples=n;DSP_FlushDataCache(p,n*4);ndspChnWaveBufAdd(0,&wave[i]);
+  wave[i].nsamples=n;DSP_FlushDataCache(p,n*4);ndspChnWaveBufAdd(0,&wave[i]);audio_started=true;
  }
 }
 static unsigned settings_off;
@@ -376,8 +382,8 @@ static unsigned settings_off;
 #define HGB_HZ ((uint64_t)SYSCLOCK_ARM11)
 static inline uint64_t prof_now(void){ return svcGetSystemTick(); }
 #else
-#define HGB_HZ 1000ULL
-static inline uint64_t prof_now(void){ return osGetTime(); }
+#define HGB_HZ 1000000000ULL
+static inline uint64_t prof_now(void){ return osGetTime()*1000000ULL; }
 #endif
 enum { P_CORE, P_TOP, P_BOT, P_AUDIO, P_FLUSH, P_WAIT, P_COUNT };
 static uint64_t prof_ticks[P_COUNT], prof_start;
@@ -403,22 +409,51 @@ static void prof_finish(bool playing){
             ms[P_TOP]/100, ms[P_TOP]%100, ms[P_BOT]/100, ms[P_BOT]%100,
             ms[P_AUDIO]/100, ms[P_AUDIO]%100);
         snprintf(prof_text[2], sizeof prof_text[2],
-            "FLUSH %u.%02u WAIT %u.%02u",
-            ms[P_FLUSH]/100, ms[P_FLUSH]%100, ms[P_WAIT]/100, ms[P_WAIT]%100);
+            "FLUSH %u.%02u WAIT %u.%02u GAP %u",
+            ms[P_FLUSH]/100, ms[P_FLUSH]%100, ms[P_WAIT]/100, ms[P_WAIT]%100,audio_gaps);
     }else if(!playing && prof_start){
         strcpy(prof_text[0], "MEASURING");
         prof_text[1][0] = prof_text[2][0] = 0;
     }
+    audio_gaps=0;
     prof_start = playing ? now : 0;
     perf_frames = 0;
     memset(prof_ticks, 0, sizeof prof_ticks);
 }
+// Pace simulation independently of LCD refresh. Limit catch-up after long
+// stalls, and never run a second emulated frame to replace a missed swap.
+static uint64_t pace_frame(uint64_t deadline){
+    const uint64_t period=(HGB_HZ*HGB_FRAME_DOTS + HGB_CLOCK/2)/HGB_CLOCK;
+    uint64_t now=prof_now();
+    if(!deadline || now>deadline+period) deadline=now;
+    if(now<deadline)
+        svcSleepThread((int64_t)((deadline-now)*1000000000ULL/HGB_HZ));
+    return deadline+period;
+}
+
+// The core owns its own image, so it can run during the preceding swap.
+// Do not obtain or write either hardware buffer until both swaps complete.
+// Consume an already signalled event before waiting for another refresh.
+static void wait_for_buffers(void){
+    while(gspIsPresentPending(GFX_TOP))
+        gspWaitForEvent(GSPGPU_EVENT_VBlank0,false);
+    while(gspIsPresentPending(GFX_BOTTOM))
+        gspWaitForEvent(GSPGPU_EVENT_VBlank1,false);
+}
+
 static uint8_t keys(u32 k){return ((k&KEY_RIGHT)?HGB_RIGHT:0)|((k&KEY_LEFT)?HGB_LEFT:0)|((k&KEY_UP)?HGB_UP:0)|((k&KEY_DOWN)?HGB_DOWN:0)|((k&KEY_A)?HGB_A:0)|((k&KEY_B)?HGB_B:0)|((k&KEY_SELECT)?HGB_SELECT:0)|((k&KEY_START)?HGB_START:0);}
 int main(void){
  gfxInitDefault();gfxSet3D(false);hgb_init(&gb);hgb_config_default(&cfg,ROOT);hgb_make_dirs(&cfg);hgb_config_load(&cfg);hgb_make_dirs(&cfg);persist();rescan();audio_init();
  if(!dsp)msg("AUDIO UNAVAILABLE - DSP FIRMWARE MAY BE MISSING");
- unsigned save_clock=0,repeat=0;uint64_t next_tick=0;const uint64_t frame_ms=16742; // microsecond cadence, about 59.7275 Hz
+ unsigned save_clock=0,repeat=0;
+ uint64_t next_tick=0;
+ bool pending_swap=false;
  while(aptMainLoop()&&!quit){
+  if(screen==4 && !paused && !dbg && !fast){
+      uint64_t start=prof_now();
+      next_tick=pace_frame(next_tick);
+      prof_ticks[P_WAIT]+=prof_now()-start;
+  }else next_tick=0;
   hidScanInput();u32 down=hidKeysDown(),held=hidKeysHeld(),nav=down;
   if(held&(KEY_UP|KEY_DOWN)){if(++repeat>18&&repeat%5==0)nav|=held&(KEY_UP|KEY_DOWN);}else repeat=0;
   touchPosition t={0};if(down&KEY_TOUCH)hidTouchRead(&t);bool touch=(down&KEY_TOUCH)!=0;int lin=(t.py-31)/21;
@@ -448,18 +483,13 @@ int main(void){
    else if(dbg){if(down&KEY_A)hgb_step(&gb);if(down&KEY_X)hgb_run_frame(&gb);if(down&KEY_B){dbg=false;paused=false;}}
    else if(touch&&t.py>=49&&t.py<184){unsigned i=((t.py-49)/27)*2+(t.px>=160);if(i<10){quick_sel=i;screen=5;paused=true;audio_clear();quick_action(i);}}
    else if(!paused){
-    hgb_set_keys(&gb,keys(held));uint64_t now=osGetTime()*1000ULL;if(!next_tick||now>next_tick+100000)next_tick=now;
-    if(now >= next_tick){
-        uint64_t begin = prof_now();
-
-        for(unsigned i = 0; i < (fast ? cfg.fast : 1); i++){
-            hgb_run_frame(&gb);
-            perf_frames++;
-        }
-
-        prof_ticks[P_CORE] += prof_now() - begin;
-        next_tick += frame_ms;
+    hgb_set_keys(&gb,keys(held));
+    uint64_t begin=prof_now();
+    for(unsigned i=0;i<(fast ? cfg.fast : 1);i++){
+        hgb_run_frame(&gb);
+        perf_frames++;
     }
+    prof_ticks[P_CORE]+=prof_now()-begin;
     if(gb.cpu.locked){paused=true;screen=5;msg(gb.error);}
     if(++save_clock>=600){save_clock=0;if(gb.cart.dirty)save_game();}
     uint64_t audio_begin = prof_now();
@@ -473,6 +503,11 @@ int main(void){
    if(down&KEY_RIGHT)quick_sel=(quick_sel+1)%10;
    if(touch&&t.py>=49&&t.py<184){unsigned i=((t.py-49)/27)*2+(t.px>=160);if(i<10)quick_action(i);}
    else if(down&KEY_A)quick_action(quick_sel);else if(down&KEY_B){screen=4;paused=dbg;}
+  }
+  if(pending_swap){
+      uint64_t wait_begin=prof_now();
+      wait_for_buffers();
+      prof_ticks[P_WAIT]+=prof_now()-wait_begin;
   }
   top=(Surface){gfxGetFramebuffer(GFX_TOP,GFX_LEFT,NULL,NULL),400,240};bot=(Surface){gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),320,240};
   if(screen<4) invalidate_game();
@@ -509,11 +544,11 @@ int main(void){
   gfxFlushBuffers();
   gfxSwapBuffers();
   prof_ticks[P_FLUSH] += prof_now() - present_begin;
-  present_begin = prof_now();
-  gspWaitForVBlank();
-  prof_ticks[P_WAIT] += prof_now() - present_begin;
+  pending_swap=profiling;
+  if(!pending_swap) gspWaitForVBlank();
   prof_finish(profiling);
  }
+ if(pending_swap) wait_for_buffers();
  if(running)save_game();
  persist();if(dsp){ndspChnWaveBufClear(0);ndspExit();linearFree(audio);}free(cover_rgb);hgb_destroy(&gb);gfxExit();return 0;
 }

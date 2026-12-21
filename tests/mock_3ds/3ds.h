@@ -17,4 +17,8 @@ typedef struct {void *data_vaddr;u32 nsamples,status;} ndspWaveBuf;
 void gfxInitDefault(void);void gfxSet3D(bool);void gfxExit(void);void gfxFlushBuffers(void);void gfxSwapBuffers(void);void gspWaitForVBlank(void);u8 *gfxGetFramebuffer(int,int,u16*,u16*);
 int ndspInit(void);void ndspExit(void);void ndspSetOutputMode(int);void ndspChnReset(int);void ndspChnSetInterp(int,int);void ndspChnSetRate(int,float);void ndspChnSetFormat(int,int);void ndspChnWaveBufClear(int);void ndspChnWaveBufAdd(int,ndspWaveBuf*);void DSP_FlushDataCache(void*,u32);void *linearAlloc(size_t);void linearFree(void*);
 bool aptMainLoop(void);void hidScanInput(void);u32 hidKeysDown(void);u32 hidKeysHeld(void);void hidTouchRead(touchPosition*);u64 osGetTime(void);
+enum { GSPGPU_EVENT_VBlank0, GSPGPU_EVENT_VBlank1 };
+bool gspIsPresentPending(unsigned screen);
+void gspWaitForEvent(int event,bool next);
+void svcSleepThread(int64_t ns);
 #endif

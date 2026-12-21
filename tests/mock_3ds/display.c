@@ -91,5 +91,27 @@ int main(int argc,char **argv){
     gb.apu.wr=2650;
     audio_pump();
     assert(gb.apu.rd==2560);
+    assert(audio_gaps==1);
+    // Startup and deliberate clears do not count as audio starvation.
+    audio_clear();
+    audio_pump();
+    assert(audio_gaps==1);
+    pending[0]=2;
+    pending[1]=1;
+    wait_for_buffers();
+    wait_for_buffers();
+    assert(waits[0]==2 && waits[1]==1);
+    mock_ns=1000000000ULL;
+    uint64_t deadline=pace_frame(0);
+    assert(deadline==1016742706ULL);
+    mock_ns+=8000000;
+    deadline=pace_frame(deadline);
+    assert(mock_ns==1016742706ULL);
+    mock_ns=1040000000;
+    deadline=pace_frame(deadline);
+    assert(mock_ns==1040000000 && deadline==1050228118ULL);
+    mock_ns=2000000000;
+    assert(pace_frame(deadline)==2016742706ULL);
+    puts("PASS: frame deadlines, swap waits and audio gap counting");
     puts("PASS: 512 dual-screen comparisons and mock audio queue recovery");
 }
