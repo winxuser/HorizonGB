@@ -122,4 +122,24 @@ static void test_frontend(void){
  char path[HGB_PATH];CHECK(hgb_save_path(path,sizeof path,&c,&lib.game[0],&g)&&strstr(path,".sav"));
  c.alongside=1;CHECK(hgb_save_path(path,sizeof path,&c,&lib.game[0],&g)&&strstr(path,"demo.sav"));
 }
-int main(void){hgb_init(&g);test_cpu();test_boot();test_mappers();test_bus();test_ppu();test_audio();test_frontend();hgb_destroy(&g);printf("PASS: %u checks (CPU opcode coverage, boot ROM, banking, saves, DMA, timer, PPU, audio, library)\n",assertions);return 0;}
+static void test_fetch_paths(void){
+ uint8_t *p=rom(64,1,0,0);
+ // LD BC,d16 crosses into selected ROM bank 2.
+ p[0x3ffe]=1;p[0x3fff]=0x34;p[2*16384]=0x12;
+ // MBC1 mode 1 remaps the low ROM window to bank 32.
+ p[32*16384+0x100]=1;p[32*16384+0x101]=0x78;p[32*16384+0x102]=0x56;
+ CHECK(hgb_load_bytes(&g,p,64*16384,HGB_AUTO,NULL,0));free(p);
+ hgb_write(&g,0x2000,2);g.cpu.pc=0x3ffe;
+ CHECK(hgb_step(&g)==12 && g.cpu.b==0x12 && g.cpu.c==0x34);
+ hgb_write(&g,0x4000,1);hgb_write(&g,0x6000,1);g.cpu.pc=0x100;
+ CHECK(hgb_step(&g)==12 && g.cpu.b==0x56 && g.cpu.c==0x78);
+ load(0);
+ const uint8_t rw[]={0xea,0x34,0xd2,0xfa,0x34,0xd2};
+ program(rw,sizeof rw);g.cpu.a=0xa5;
+ CHECK(hgb_step(&g)==16 && g.wram[1][0x234]==0xa5);
+ g.cpu.a=0;
+ CHECK(hgb_step(&g)==16 && g.cpu.a==0xa5);
+ g.cpu.pc=0x100;hgb_write(&g,0xff46,0xc0);
+ CHECK(hgb_step(&g)==16 && g.cpu.pc==0x38);
+}
+int main(void){hgb_init(&g);test_fetch_paths();test_cpu();test_boot();test_mappers();test_bus();test_ppu();test_audio();test_frontend();hgb_destroy(&g);printf("PASS: %u checks (CPU opcode coverage, boot ROM, banking, saves, DMA, timer, PPU, audio, library)\n",assertions);return 0;}

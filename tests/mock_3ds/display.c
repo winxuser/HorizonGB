@@ -75,23 +75,36 @@ int main(int argc,char **argv){
     }
     static int16_t data[3*2048];
     audio=data;dsp=true;fast=paused=false;cfg.volume=100;
+    for(unsigned i=0;i<8192;i++) gb.apu.audio[i]=(int16_t)(i-4096);
     gb.apu.wr=548;
     audio_pump();
     assert(!gb.apu.rd);
     gb.apu.wr=1097;
     audio_pump();
-    assert(gb.apu.rd==1024 && wave[1].status==NDSP_WBUF_QUEUED);
+    assert(!gb.apu.rd);
     gb.apu.wr=1645;
     audio_pump();
-    assert(gb.apu.rd==1536);
+    assert(gb.apu.rd==1645 && wave[0].nsamples==1024 && wave[1].nsamples==621);
+    assert(!memcmp(data,gb.apu.audio,1645*4));
+    gb.apu.wr=2194;
+    audio_pump();
+    assert(wave[2].nsamples==549 && !memcmp(data+4096,gb.apu.audio+3290,549*4));
+    // Only 13 ms remain after a 37 ms delay. Queue the next frame in
+    // the completed slot without disturbing the partially played one.
+    wave[0].status=NDSP_WBUF_DONE;
+    wave[1].status=NDSP_WBUF_DONE;
+    wave[2].status=NDSP_WBUF_PLAYING;
+    gb.apu.wr=2742;
+    audio_pump();
+    assert(!audio_gaps && wave[0].nsamples==548 && gb.apu.rd==2742);
+    assert(!memcmp(data+4096,gb.apu.audio+3290,549*4));
     for(int i=0;i<3;i++) wave[i].status=NDSP_WBUF_DONE;
-    gb.apu.wr=2100;
+    gb.apu.wr=3290;
     audio_pump();
-    assert(gb.apu.rd==1536);
-    gb.apu.wr=2650;
+    assert(gb.apu.rd==2742 && audio_gaps==1);
+    gb.apu.wr=4388;
     audio_pump();
-    assert(gb.apu.rd==2560);
-    assert(audio_gaps==1);
+    assert(gb.apu.rd==4388 && audio_gaps==1);
     // Startup and deliberate clears do not count as audio starvation.
     audio_clear();
     audio_pump();

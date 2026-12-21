@@ -7,15 +7,44 @@ static inline void idle(Hgb *g){
 static uint8_t rd(Hgb *g,uint16_t a){
     idle(g);
     if(a>=0xff00 && a<0xff80) hgb_flush_cpu(g);
+    if((a&0xe000)==0xc000 && !g->cgb_mode && !g->dma_active)
+        return g->wram[(a>>12)&1][a&4095];
     return hgb_bus_read(g,a,true);
 }
 static void wr(Hgb *g,uint16_t a,uint8_t v){
     idle(g);
     if(a>=0xff00 && a<0xff80) hgb_flush_cpu(g);
+    if((a&0xe000)==0xc000 && !g->cgb_mode && !g->dma_active){
+        g->wram[(a>>12)&1][a&4095]=v;
+        return;
+    }
     hgb_bus_write(g,a,v,true);
 }
-static uint8_t imm(Hgb *g){return rd(g,g->cpu.pc++);}
-static uint16_t imm16(Hgb *g){uint8_t l=imm(g);return l|((uint16_t)imm(g)<<8);}
+// Opcode and operand fetches dominate busy frames. The low ROM window is
+// fixed except under boot overlay, DMA and MBC1 mode 1. Check after clocking
+// so the last DMA cycle still exposes the right byte.
+static inline bool fixed_rom(const Hgb *g){
+    return !g->boot_active && !g->dma_active && g->cart.rom &&
+           !(g->cart.mapper==HGB_MBC1 && g->cart.mode);
+}
+static inline uint8_t fetch(Hgb *g,uint16_t pc){
+    idle(g);
+    if(pc<0x4000 && fixed_rom(g)) return g->cart.rom[pc];
+    if(pc>=0xff00 && pc<0xff80) hgb_flush_cpu(g);
+    return hgb_bus_read(g,pc,true);
+}
+static uint8_t imm(Hgb *g){return fetch(g,g->cpu.pc++);}
+static inline uint16_t imm16(Hgb *g){
+    unsigned pc=g->cpu.pc;
+    if(pc<0x3fff && g->pending_mcycles+2<=g->safe_mcycles && fixed_rom(g)){
+        const uint8_t *src=g->cart.rom+pc;
+        g->pending_mcycles+=2;
+        g->cpu.pc+=2;
+        return src[0] | ((uint16_t)src[1]<<8);
+    }
+    uint8_t l=imm(g);
+    return l|((uint16_t)imm(g)<<8);
+}
 static uint16_t hl(HgbCpu *c){return (c->h<<8)|c->l;}
 static uint16_t rp(HgbCpu *c,int p){switch(p){case 0:return (c->b<<8)|c->c;case 1:return(c->d<<8)|c->e;case 2:return hl(c);default:return c->sp;}}
 static void setrp(HgbCpu *c,int p,uint16_t v){switch(p){case 0:c->b=v>>8;c->c=v;break;case 1:c->d=v>>8;c->e=v;break;case 2:c->h=v>>8;c->l=v;break;default:c->sp=v;}}
@@ -112,7 +141,7 @@ void hgb_cpu_step(Hgb *g){
  if(c->locked||c->stop){idle(g);return;}
  if(pending){c->halt=false;if(c->ime){int i=0;while(!(pending&(1<<i)))i++;c->ime=false;c->ei_delay=0;c->halt_bug=false;R(g,0xff0f)&=~(1<<i);idle(g);idle(g);push(g,c->pc);idle(g);c->pc=0x40+i*8;return;}}
  if(c->halt){idle(g);return;}
- uint8_t op=rd(g,c->pc);if(c->halt_bug)c->halt_bug=false;else c->pc++;
+ uint8_t op=fetch(g,c->pc);if(c->halt_bug)c->halt_bug=false;else c->pc++;
  execute(g,op);if(c->ei_delay&&!--c->ei_delay)c->ime=true;
  return;
 }

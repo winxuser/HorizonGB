@@ -19,7 +19,7 @@
 #define GOLD 0xf8cc76
 #define RED 0xff8585
 #define ROOT "sdmc:/3ds/HorizonGB"
-#define HGB_BUILD_LABEL "S6"
+#define HGB_BUILD_LABEL "S7"
 #define ROWS 8
 typedef struct {uint8_t *p;int w,h;} Surface;
 static Surface top,bot;
@@ -346,21 +346,23 @@ static void draw_quick_cached(void)
 }
 static unsigned audio_gaps;
 static bool audio_started;
-static ndspWaveBuf wave[3];static int16_t *audio;static bool dsp;
+enum { AUDIO_SLOTS=3, AUDIO_BLOCK=1024, AUDIO_PRIME=1536 };
+static ndspWaveBuf wave[AUDIO_SLOTS];static int16_t *audio;static bool dsp;
 static void audio_init(void){
  if(R_FAILED(ndspInit()))return;
- audio=linearAlloc(3*1024*2*sizeof(int16_t));if(!audio){ndspExit();return;}
+ audio=linearAlloc(AUDIO_SLOTS*AUDIO_BLOCK*2*sizeof(int16_t));if(!audio){ndspExit();return;}
  dsp=true;ndspSetOutputMode(NDSP_OUTPUT_STEREO);ndspChnReset(0);ndspChnSetInterp(0,NDSP_INTERP_LINEAR);ndspChnSetRate(0,HGB_AUDIO_RATE);ndspChnSetFormat(0,NDSP_FORMAT_STEREO_PCM16);
  memset(wave,0,sizeof wave);
- for(int i=0;i<3;i++)wave[i].data_vaddr=audio+i*2048;
+ for(int i=0;i<AUDIO_SLOTS;i++)wave[i].data_vaddr=audio+i*AUDIO_BLOCK*2;
 }
 static void audio_clear(void){audio_started=false;if(dsp){ndspChnWaveBufClear(0);}gb.apu.rd=gb.apu.wr;}
 static void audio_pump(void){
  if(!dsp||fast||paused){audio_started=false;gb.apu.rd=gb.apu.wr;return;}
- // Prime with two complete buffers on startup or after an underrun.
- // A single 512-sample buffer lasts less than one emulated frame.
+ // Keep about three emulated frames available when starting playback.
+ // Each slot holds up to 1024 stereo samples. Send the whole available
+ // frame instead of stranding the tail until another 512 samples arrive.
  bool busy=false;
- for(int i=0;i<3;i++){
+ for(int i=0;i<AUDIO_SLOTS;i++){
   unsigned state=wave[i].status;
   if(state!=NDSP_WBUF_FREE && state!=NDSP_WBUF_DONE) busy=true;
  }
@@ -369,11 +371,21 @@ static void audio_pump(void){
   audio_started=false;
   audio_gaps++;
  }
- if(!busy && ready<1024) return;
- for(int i=0;i<3;i++)if(wave[i].status==NDSP_WBUF_FREE||wave[i].status==NDSP_WBUF_DONE){
-  unsigned avail=(gb.apu.wr+HGB_AUDIO_CAP-gb.apu.rd)%HGB_AUDIO_CAP;if(avail<512)break;
-  int16_t *p=audio+i*2048;unsigned n=hgb_audio_read(&gb,p,512);for(unsigned j=0;j<n*2;j++)p[j]=(int16_t)((int)p[j]*(int)cfg.volume/100);
-  wave[i].nsamples=n;DSP_FlushDataCache(p,n*4);ndspChnWaveBufAdd(0,&wave[i]);audio_started=true;
+ if(!busy && ready<AUDIO_PRIME) return;
+ for(int i=0;i<AUDIO_SLOTS && ready;i++){
+  unsigned state=wave[i].status;
+  if(state!=NDSP_WBUF_FREE && state!=NDSP_WBUF_DONE) continue;
+  int16_t *p=audio+i*AUDIO_BLOCK*2;
+  unsigned n=hgb_audio_read(&gb,p,ready>AUDIO_BLOCK?AUDIO_BLOCK:ready);
+  if(!n) break;
+  if(cfg.volume!=100){
+   for(unsigned j=0;j<n*2;j++)p[j]=(int16_t)((int)p[j]*(int)cfg.volume/100);
+  }
+  wave[i].nsamples=n;
+  DSP_FlushDataCache(p,n*4);
+  ndspChnWaveBufAdd(0,&wave[i]);
+  ready-=n;
+  audio_started=true;
  }
 }
 static unsigned settings_off;
