@@ -1,0 +1,43 @@
+ifeq ($(strip $(DEVKITARM)),)
+$(error Please install devkitPro 3ds-dev and set DEVKITARM)
+endif
+TOPDIR ?= $(CURDIR)
+include $(DEVKITARM)/3ds_rules
+export LD := $(CC)
+TARGET := HorizonGB
+BUILD := build-3ds
+SOURCES := source/core source/frontend source/platform
+APP_TITLE := HorizonGB
+APP_DESCRIPTION := Game Boy and Game Boy Color emulator
+APP_AUTHOR := HorizonGB
+ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+CFLAGS := -g -Wall -Wextra -O3 -flto -mword-relocations -ffunction-sections $(ARCH) -D__3DS__ -std=gnu11
+CFLAGS += $(INCLUDE)
+LDFLAGS = -specs=3dsx.specs -g -O3 -flto $(ARCH) -Wl,-Map,$(notdir $*.map)
+LIBS := -lctru -lm
+LIBDIRS := $(CTRULIB)
+ifneq ($(notdir $(CURDIR)),$(BUILD))
+export OUTPUT := $(CURDIR)/$(TARGET)
+export VPATH := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export DEPSDIR := $(CURDIR)/$(BUILD)
+CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+export OFILES := $(filter-out desktop.o,$(CFILES:.c=.o))
+export INCLUDE := -I$(CURDIR)/include $(foreach dir,$(LIBDIRS),-I$(dir)/include)
+export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+export APP_TITLE APP_DESCRIPTION APP_AUTHOR
+export APP_ICON := $(CURDIR)/icon.png
+export _3DSXDEPS := $(OUTPUT).smdh
+export _3DSXFLAGS := --smdh=$(OUTPUT).smdh
+.PHONY: all clean $(BUILD)
+all: $(BUILD)
+$(BUILD):
+	@mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile.3ds
+clean:
+	rm -rf $(BUILD) $(TARGET).3dsx $(TARGET).elf $(TARGET).smdh
+else
+DEPENDS := $(OFILES:.o=.d)
+$(OUTPUT).3dsx: $(OUTPUT).elf $(_3DSXDEPS)
+$(OUTPUT).elf: $(OFILES)
+-include $(DEPENDS)
+endif
