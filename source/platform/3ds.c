@@ -19,6 +19,7 @@
 #define GOLD 0xf8cc76
 #define RED 0xff8585
 #define ROOT "sdmc:/3ds/HorizonGB"
+#define HGB_BUILD_LABEL "S4.1"
 #define ROWS 8
 typedef struct {uint8_t *p;int w,h;} Surface;
 static Surface top,bot;
@@ -146,7 +147,7 @@ static bool draw_cover(const HgbGame *g){
  return true;
 }
 static void draw_list(void){
- header(top,"HORIZONGB");txt(top,10,37,1,GOLD,"GAME BOY / GAME BOY COLOR");
+ header(top,"HORIZONGB " HGB_BUILD_LABEL);txt(top,10,37,1,GOLD,"GAME BOY / GAME BOY COLOR");
  rect(top,10,56,380,138,CARD);
  if(nvisible){HgbGame *g=&lib.game[visible[sel]];rect(top,20,67,88,116,INSET);if(!draw_cover(g)){rect(top,33,79,62,73,g->color?0x5f76a7:0x839763);rect(top,40,86,48,43,BG);txt(top,45,99,2,BLUE,g->color?"GBC":"GB");rect(top,48,157,33,4,MUTED);}
   txt(top,121,69,1,g->color?BLUE:GOLD,g->color?"GAME BOY COLOR":"GAME BOY");txt(top,121,87,2,WHITE,g->name);txt(top,121,115,1,MUTED,g->title);txt(top,121,135,1,g->favorite?GOLD:MUTED,g->favorite?"* FAVOURITE":"Y - ADD FAVOURITE");txt(top,121,153,1,BLUE,"A - PLAY");
@@ -279,7 +280,7 @@ static void draw_quick(void){
   txt(bot,9,108,1,WHITE,"A STEP INSTRUCTION   X STEP FRAME");txt(bot,9,124,1,MUTED,"B RETURN TO GAME");return;
  }
  for(unsigned i=0;i<10;i++)button(bot,8+(i%2)*156,49+(i/2)*27,148,24,quick[i],screen==5&&quick_sel==i);
- snprintf(b,sizeof b,"SLOT %u  %s  %s",slot+1,fast?"FAST":"NORMAL",paused?"PAUSED":"PLAYING");txt(bot,9,190,1,BLUE,b);
+ snprintf(b,sizeof b,"SLOT %u  %s  %s  " HGB_BUILD_LABEL,slot+1,fast?"FAST":"NORMAL",paused?"PAUSED":"PLAYING");txt(bot,9,190,1,BLUE,b);
  txt(bot,9,208,1,MUTED,"TOUCH OR L+R FOR QUICK MENU");
 }
 static uint8_t *profile_drawn[2];
