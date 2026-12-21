@@ -49,7 +49,54 @@ bool hgb_load(Hgb *g,const char *path,HgbModel model,HgbBoot policy,const char *
  }
  bool ok=hgb_load_bytes(g,rom,n,model,boot,bn);free(boot);free(rom);return ok;
 }
+// Some games poll flags set by their VBlank handler instead of using HALT.
+// Observe a complete iteration before treating it as idle. The CPU and all
+// writable state touched by the loop must return to their entry values.
+typedef struct {
+    HgbCpu cpu;
+    uint16_t bank;
+    uint64_t dots;
+    uint8_t hram[127];
+} LoopSample;
+
+static void check_loop(Hgb *g,LoopSample *sample,uint64_t target){
+    if(g->model!=HGB_DMG || g->cgb_mode || g->boot_active || g->double_speed ||
+       g->dma_active || g->hdma_active || g->stall || g->cart.rtc ||
+       g->timer_delay || (R(g,0xff07)&4) || (R(g,0xff02)&0x81)==0x81 ||
+       (g->ie&2) || (g->ie&R(g,0xff0f)&31) || !(R(g,0xff40)&128) ||
+       g->ppu.ly>=144 || g->cpu.halt || g->cpu.halt_bug || g->cpu.stop ||
+       g->cpu.locked || g->cpu.ei_delay){
+        g->observing_loop=false;
+        return;
+    }
+    uint64_t now=g->dots+4u*g->pending_mcycles;
+    if(now>=target) return;
+    if(g->observing_loop && sample->bank==g->cart.bank &&
+       !memcmp(&sample->cpu,&g->cpu,sizeof g->cpu) &&
+       !memcmp(sample->hram,g->hram,sizeof g->hram)){
+        g->observing_loop=false;
+        hgb_flush_cpu(g);
+        unsigned period=(unsigned)(now-sample->dots);
+        unsigned room=(144u-g->ppu.ly)*456u-g->ppu.dot-1u;
+        if(room>target-now) room=(unsigned)(target-now);
+        if(!period || period>room) return;
+        // Never cross VBlank, an input update or a partial iteration.
+        uint64_t end=now+room-room%period;
+        while(g->dots<end){
+            if(!hgb_idle_span(g,(unsigned)(end-g->dots))) hgb_tick(g,4);
+        }
+        return;
+    }
+    sample->cpu=g->cpu;
+    sample->bank=g->cart.bank;
+    sample->dots=now;
+    memcpy(sample->hram,g->hram,sizeof sample->hram);
+    g->observing_loop=true;
+}
+
 void hgb_run_frame(Hgb *g){
+    LoopSample sample={0};
+    g->observing_loop=false;
     uint64_t target = g->dots + HGB_FRAME_DOTS;
     while(g->dots + 4u*g->pending_mcycles < target){
         if(g->cpu.halt) hgb_flush_cpu(g);
@@ -57,8 +104,10 @@ void hgb_run_frame(Hgb *g){
            && hgb_idle_span(g,(unsigned)(target-g->dots))) continue;
         uint16_t pc = g->cpu.pc;
         hgb_cpu_step(g);
-        // A taken two-byte JR back by five or six bytes can end a LY wait.
         unsigned back = (unsigned)pc - g->cpu.pc;
+        if(back>=6 && back<=48 && pc<0x8000)
+            check_loop(g,&sample,target);
+        // A taken two-byte JR back by five or six bytes can end a LY wait.
         if(back==3 || back==4){
             hgb_flush_cpu(g);
             if(g->dots<target)
@@ -66,5 +115,6 @@ void hgb_run_frame(Hgb *g){
         }
     }
     hgb_flush_cpu(g);
+    g->observing_loop=false;
     hgb_sync_audio(g);
 }

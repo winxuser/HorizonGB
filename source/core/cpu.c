@@ -15,7 +15,9 @@ static void wr(Hgb *g,uint16_t a,uint8_t v){
     idle(g);
     if(a>=0xff00 && a<0xff80) hgb_flush_cpu(g);
     if((a&0xe000)==0xc000 && !g->cgb_mode && !g->dma_active){
-        g->wram[(a>>12)&1][a&4095]=v;
+        uint8_t *dst=&g->wram[(a>>12)&1][a&4095];
+        if(g->observing_loop && *dst!=v) g->observing_loop=false;
+        *dst=v;
         return;
     }
     hgb_bus_write(g,a,v,true);
@@ -139,9 +141,10 @@ void hgb_cpu_step(Hgb *g){
  if(g->stall){hgb_flush_cpu(g);unsigned n=g->stall;g->stall=0;hgb_tick(g,n);return;}
  uint8_t pending=g->ie&R(g,0xff0f)&31;
  if(c->locked||c->stop){idle(g);return;}
- if(pending){c->halt=false;if(c->ime){int i=0;while(!(pending&(1<<i)))i++;c->ime=false;c->ei_delay=0;c->halt_bug=false;R(g,0xff0f)&=~(1<<i);idle(g);idle(g);push(g,c->pc);idle(g);c->pc=0x40+i*8;return;}}
+ if(pending){g->observing_loop=false;c->halt=false;if(c->ime){int i=0;while(!(pending&(1<<i)))i++;c->ime=false;c->ei_delay=0;c->halt_bug=false;R(g,0xff0f)&=~(1<<i);idle(g);idle(g);push(g,c->pc);idle(g);c->pc=0x40+i*8;return;}}
  if(c->halt){idle(g);return;}
  uint8_t op=fetch(g,c->pc);if(c->halt_bug)c->halt_bug=false;else c->pc++;
+ if(op==0x76 || op==0x10) g->observing_loop=false;
  execute(g,op);if(c->ei_delay&&!--c->ei_delay)c->ime=true;
  return;
 }
@@ -175,6 +178,7 @@ void hgb_repeat_ly(Hgb *g,unsigned remaining,unsigned length){
     uint8_t ly=g->ppu.ly;
     if((ly==v)!=(jump==0x28)) return;
     if(hgb_poll_span(g,remaining,length==5?28:32)){
+        g->observing_loop=false;
         c->a=ly;
         alu(c,7,v);
     }

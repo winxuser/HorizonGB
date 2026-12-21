@@ -12,6 +12,9 @@ static unsigned wb(Hgb *g){unsigned b=R(g,0xff70)&7;return g->cgb_mode&&b?b:1;}
 static unsigned vb(Hgb *g){return g->cgb_mode?(R(g,0xff4f)&1):0;}
 static bool color_regs(Hgb *g){return g->cgb_mode||(g->model==HGB_CGB&&g->boot_active);}
 uint8_t hgb_bus_read(Hgb *g,uint16_t a,bool cpu){
+ // Only ROM, work RAM and high RAM are stable during a polling loop.
+ if(g->observing_loop && a>=0x8000 && !(a>=0xc000 && a<0xe000) &&
+    !(a>=0xff80 && a<0xffff)) g->observing_loop=false;
  if(cpu&&g->dma_active&&a<0xff80&&a!=0xff46)return 0xff;
  if(a<0x8000){
   if(g->boot_active&&(a<0x100||(g->boot_size==2304&&a>=0x200&&a<0x900)))return g->boot[a];
@@ -54,6 +57,12 @@ void hgb_hdma_block(Hgb *g){
  g->stall+=g->double_speed?64:32;
 }
 void hgb_bus_write(Hgb *g,uint16_t a,uint8_t v,bool cpu){
+ // High RAM and ROM bank changes are checked against entry snapshots.
+ // DMG work RAM is checked by wr() before it reaches the bus.
+ if(g->observing_loop && !(a>=0xff80 && a<0xffff) &&
+    !(a>=0x2000 && a<0x4000 && (g->cart.mapper==HGB_MBC3 ||
+                                g->cart.mapper==HGB_MBC1)))
+     g->observing_loop=false;
  if(cpu&&g->dma_active&&a<0xff80&&a!=0xff46)return;
  if(a<0x8000){hgb_cart_write(g,a,v);return;}
  if(a<0xa000){if(!cpu||g->ppu.mode!=3)g->vram[vb(g)][a-0x8000]=v;return;}

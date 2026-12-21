@@ -41,7 +41,49 @@ static void test_active(void){
     }
     puts("PASS: 64 active CPU frames matched instruction stepping");
 }
+// Verify VBlank wakeup, changing counters, volatile reads and bank switching
+// against execution that never collapses a repeated instruction sequence.
+static void test_flag_waits(void){
+    static uint8_t rom[65536];
+    static const uint8_t loops[][16]={
+        {0xfa,0x00,0xc0,0xa7,0x00,0x00,0x28,0xf8,0x76},
+        {0x21,0x00,0xc0,0x34,0xaf,0x00,0x18,0xf8},
+        {0x21,0x88,0xff,0x35,0xaf,0x00,0x18,0xf8},
+        {0xf0,0x44,0xfe,0x4d,0x00,0x00,0x20,0xf8,0x76},
+        {0xf0,0x04,0xfe,0x80,0x00,0x00,0x20,0xf8,0x76},
+        {0x3e,2,0xea,0x00,0x20,0x3e,1,0xea,0x00,0x20,0x18,0xf4},
+        {0x3e,4,0xe0,0x88,0xaf,0xe0,0x88,0x18,0xf7},
+        {0xf0,0x88,0x3c,0xe0,0x88,0xaf,0x18,0xf8}
+    };
+    // VBlank handler sets the work RAM flag and returns.
+    const uint8_t isr[]={0x3e,1,0xea,0,0xc0,0xd9};
+    memcpy(rom+0x40,isr,sizeof isr);
+    for(unsigned i=0;i<64;i++){
+        memcpy(rom+0x100,loops[i%8],16);
+        Hgb *g=&batched;
+        hgb_init(g);
+        g->model=HGB_DMG;
+        g->cart.rom=rom;
+        g->cart.rom_size=sizeof rom;
+        g->cart.mapper=HGB_MBC3;
+        hgb_reset(g,false);
+        g->ie=1;
+        g->cpu.ime=true;
+        R(g,0xff0f)=0;
+        g->div=i*67;
+        g->ppu.ly=i%32;
+        g->ppu.dot=i*7;
+        if(i&32) R(g,0xff07)=5;
+        reference=*g;
+        hgb_run_frame(g);
+        while(reference.dots<HGB_FRAME_DOTS) hgb_step(&reference);
+        assert(!g->cpu.locked && !g->observing_loop);
+        assert(memcmp(g,&reference,sizeof *g)==0);
+    }
+    puts("PASS: 64 flag and counter loops matched instruction stepping");
+}
 int main(void){
+    test_flag_waits();
     test_active();
     for(unsigned i=0;i<128;i++){
         Hgb *g=&batched;
